@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(AI2Write
-        VERSION 0.1.0
-        DESCRIPTION "公文系统模块开发骨架"
+        VERSION 0.2.0
+        DESCRIPTION "公文系统模块开发骨架：一个文种一个插件"
         LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -16,24 +16,24 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# 共享核心：公文数据模型、国标版式常数、要素校验、草稿交换格式。
-# 这一层不依赖任何界面库，模块和界面都可以直接用它。
+# 共享核心：公文数据模型、国标版式常数、通用校验、草稿格式、插件注册表。
+# 核心不认识任何具体文种——文种由 plugins/ 下的插件自报家门。
 # ---------------------------------------------------------------------------
 add_library(aiw_core STATIC
     src/core/text.cpp
     src/core/units.cpp
-    src/core/document_kind.cpp
+    src/core/flow.cpp
     src/core/document.cpp
     src/core/format_spec.cpp
     src/core/validate.cpp
     src/core/draft_text.cpp
+    src/plugin/registry.cpp
 )
 target_include_directories(aiw_core PUBLIC include)
 target_compile_features(aiw_core PUBLIC cxx_std_20)
 
 # ---------------------------------------------------------------------------
-# 版面计算与文本预览：按版心每行多少字、每页多少行折行分页。
-# 以后的 PDF / Word 导出也应从这里长出来，而不是另起一套。
+# 版面计算与文本预览
 # ---------------------------------------------------------------------------
 add_library(aiw_render STATIC
     src/render/layout.cpp
@@ -42,14 +42,13 @@ add_library(aiw_render STATIC
 target_link_libraries(aiw_render PUBLIC aiw_core)
 
 # ---------------------------------------------------------------------------
-# 模块接口与注册表。每个业务模块是一个静态库，靠注册宏挂进来。
+# 跨文种的业务模块（行文口吻、付印自检），与文种无关
 # ---------------------------------------------------------------------------
 add_library(aiw_module_api STATIC
     src/module/registry.cpp
 )
 target_link_libraries(aiw_module_api PUBLIC aiw_core)
 
-# 已装上的模块。新增模块：写一个目录，注册宏挂上，再加两行到这里。
 add_library(aiw_module_formal_rules STATIC modules/formal_rules/formal_rules.cpp)
 target_link_libraries(aiw_module_formal_rules PUBLIC aiw_module_api)
 
@@ -62,14 +61,43 @@ set(AIW_MODULES
 )
 
 # ---------------------------------------------------------------------------
-# 命令行壳。界面没定之前用它验证核心；以后换 Qt / Web 只需要换这一层。
+# 文种插件：一个文种一个静态库，加一种公文就在这张表里加一个名字。
+# 静态库靠注册宏自报家门，所以主程序要用 WHOLE_ARCHIVE 整包链进来。
+# ---------------------------------------------------------------------------
+set(AIW_DOCUMENT_PLUGIN_NAMES
+    jueyi      # 决议
+    jueding    # 决定
+    mingling   # 命令（令）
+    gongbao    # 公报
+    gonggao    # 公告
+    tonggao    # 通告
+    yijian     # 意见
+    tongzhi    # 通知
+    tongbao    # 通报
+    baogao     # 报告
+    qingshi    # 请示
+    pifu       # 批复
+    yian       # 议案
+    han        # 函
+    jiyao      # 纪要
+)
+
+set(AIW_DOCUMENT_PLUGINS)
+foreach(plugin IN LISTS AIW_DOCUMENT_PLUGIN_NAMES)
+    add_library(aiw_doc_${plugin} STATIC plugins/${plugin}/plugin.cpp)
+    target_link_libraries(aiw_doc_${plugin} PUBLIC aiw_core)
+    list(APPEND AIW_DOCUMENT_PLUGINS aiw_doc_${plugin})
+endforeach()
+
+# ---------------------------------------------------------------------------
+# 命令行壳。界面没定之前用它验证核心；以后换 Qt / Web 只换这一层。
 # ---------------------------------------------------------------------------
 add_executable(aiw apps/cli/main.cpp)
 target_link_libraries(aiw PRIVATE
     aiw_core
     aiw_render
     aiw_module_api
-    $<LINK_LIBRARY:WHOLE_ARCHIVE,${AIW_MODULES}>
+    $<LINK_LIBRARY:WHOLE_ARCHIVE,${AIW_DOCUMENT_PLUGINS},${AIW_MODULES}>
 )
 
 # ---------------------------------------------------------------------------
@@ -80,13 +108,13 @@ add_executable(aiw_tests
     tests/core_tests.cpp
     tests/module_tests.cpp
 )
+target_include_directories(aiw_tests PRIVATE tests)
 target_link_libraries(aiw_tests PRIVATE
     aiw_core
     aiw_render
     aiw_module_api
-    $<LINK_LIBRARY:WHOLE_ARCHIVE,${AIW_MODULES}>
+    $<LINK_LIBRARY:WHOLE_ARCHIVE,${AIW_DOCUMENT_PLUGINS},${AIW_MODULES}>
 )
-target_include_directories(aiw_tests PRIVATE tests)
 
 enable_testing()
 add_test(NAME core_tests COMMAND aiw_tests)

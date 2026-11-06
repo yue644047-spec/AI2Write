@@ -6,6 +6,10 @@
 #include "aiw/core/document.h"
 #include "aiw/core/validate.h"
 
+namespace aiw::plugin {
+class IDocumentPlugin;
+}
+
 namespace aiw {
 
 // 公文草稿交换格式（.gwd）。
@@ -24,7 +28,7 @@ struct ParseResult {
 // 写成规范顺序的草稿文本，parse 能原样读回来。
 [[nodiscard]] std::string write_draft_text(const GongwenDocument& document);
 
-// 生成某个文种的空白草稿，带注释提示。
-[[nodiscard]] std::string draft_scaffold(DocumentKind kind, CivilDate today);
+// 按文种插件生成空白草稿，带注释提示。
+[[nodiscard]] std::string draft_scaffold(const plugin::IDocumentPlugin& document_plugin, CivilDate today);
 
 }  // namespace aiw

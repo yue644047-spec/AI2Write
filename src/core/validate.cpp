@@ -5,10 +5,9 @@
 #include <initializer_list>
 #include <sstream>
 #include <string_view>
-#include <vector>
 
-#include "aiw/core/document_kind.h"
 #include "aiw/core/text.h"
+#include "aiw/plugin/document_plugin.h"
 
 namespace aiw {
 
@@ -52,9 +51,8 @@ constexpr string_view kOpenYear = "〔";
 constexpr string_view kCloseYear = "〕";
 constexpr string_view kBasisNumber = "GB/T 9704-2012 7.2.4";
 constexpr string_view kBasisSecrecy = "GB/T 9704-2012 7.2.2";
-constexpr string_view kBasisSigner = "GB/T 9704-2012 7.2.5";
 constexpr string_view kBasisTitle = "GB/T 9704-2012 7.3.1";
-constexpr string_view kBasisBody = "GB/T 9704-2012 7.3.3";
+constexpr string_view kBasisDate = "GB/T 9704-2012 7.3.5";
 
 string_view trim(string_view text) {
     auto begin = text.begin();
@@ -83,33 +81,11 @@ bool is_one_of(string_view value, std::initializer_list<string_view> options) {
                        [value](string_view option) { return option == value; });
 }
 
-// 标题结尾应与文种一致："关于……的通知"。
-bool title_matches_kind(DocumentKind kind, string_view title) {
-    if (kind == DocumentKind::Mingling) {
-        return title.ends_with("命令") || title.ends_with("令");
-    }
-    return title.ends_with(kind_info(kind).name);
-}
-
-// 公告、公报、通告、决议、纪要、命令这几类一般不写主送机关。
-bool needs_recipient(DocumentKind kind) {
-    switch (kind) {
-        case DocumentKind::Gongbao:
-        case DocumentKind::Gonggao:
-        case DocumentKind::Tonggao:
-        case DocumentKind::Jueyi:
-        case DocumentKind::Jiyao:
-        case DocumentKind::Mingling: return false;
-        default: return true;
-    }
-}
-
+// 发文字号：只查格式，有没有写由插件说了算。
 void check_doc_number(const GongwenDocument& document, ValidationReport& report) {
     const auto number = trim(document.header.doc_number);
-    if (number.empty()) {
-        report.add(Severity::Error, "发文字号", "缺少发文字号", std::string(kBasisNumber));
-        return;
-    }
+    if (number.empty()) return;
+
     if (contains_any(number, {"[", "]", "【", "】", "（", "）"})) {
         report.add(Severity::Error, "发文字号", "年份要用六角括号〔〕括入，不能用方括号或圆括号",
                    std::string(kBasisNumber));
@@ -118,7 +94,8 @@ void check_doc_number(const GongwenDocument& document, ValidationReport& report)
     const auto close = number.find(kCloseYear);
     if (open == string_view::npos || close == string_view::npos || close < open + kOpenYear.size()) {
         report.add(Severity::Error, "发文字号",
-                   "格式应为「机关代字〔年份〕序号」，例如 XX府发〔2026〕1号", std::string(kBasisNumber));
+                   "格式应为「机关代字〔年份〕序号」，例如 XX府发〔2026〕1号",
+                   std::string(kBasisNumber));
         return;
     }
 
@@ -130,7 +107,8 @@ void check_doc_number(const GongwenDocument& document, ValidationReport& report)
         report.add(Severity::Error, "发文字号", "缺少机关代字", std::string(kBasisNumber));
     }
     if (!is_digits(year_text) || year_text.size() != 4) {
-        report.add(Severity::Error, "发文字号", "年份要写全称，用 4 位阿拉伯数字", std::string(kBasisNumber));
+        report.add(Severity::Error, "发文字号", "年份要写全称，用 4 位阿拉伯数字",
+                   std::string(kBasisNumber));
     }
     if (trim(serial).empty()) {
         report.add(Severity::Error, "发文字号", "缺少发文顺序号", std::string(kBasisNumber));
@@ -144,7 +122,8 @@ void check_doc_number(const GongwenDocument& document, ValidationReport& report)
     if (serial_number.ends_with("号")) {
         serial_number.remove_suffix(3);  // "号" 是 3 字节
     } else {
-        report.add(Severity::Warning, "发文字号", "发文顺序号后应加「号」字", std::string(kBasisNumber));
+        report.add(Severity::Warning, "发文字号", "发文顺序号后应加「号」字",
+                   std::string(kBasisNumber));
     }
     if (!is_digits(serial_number)) {
         report.add(Severity::Error, "发文字号", "发文顺序号只用阿拉伯数字", std::string(kBasisNumber));
@@ -166,185 +145,129 @@ void check_doc_number(const GongwenDocument& document, ValidationReport& report)
     }
 }
 
-void check_header(const GongwenDocument& document, ValidationReport& report) {
+void check_secrecy(const GongwenDocument& document, ValidationReport& report) {
     const auto& header = document.header;
-    const auto& info = kind_info(document.kind);
+    if (!header.secrecy.has_value() || trim(*header.secrecy).empty()) return;
 
-    const auto mark = trim(header.issuer_mark);
-    if (mark.empty()) {
-        report.add(Severity::Error, "发文机关标志", "缺少发文机关标志", "GB/T 9704-2012 7.2.4");
-    } else {
-        if (!info.mark_suffix.empty() && !mark.ends_with(info.mark_suffix)) {
-            report.add(Severity::Info, "发文机关标志",
-                       "「" + std::string(info.name) + "」的发文机关标志一般以「" +
-                           std::string(info.mark_suffix) + "」结尾",
-                       "GB/T 9704-2012 7.2.4");
-        }
-        if (info.style == DocStyle::Letter && mark.ends_with("文件")) {
-            report.add(Severity::Warning, "发文机关标志",
-                       "函一般用信函式版头，不标「文件」二字", "GB/T 9704-2012 7.2.4");
-        }
+    const auto secrecy = trim(*header.secrecy);
+    if (!is_one_of(secrecy, {"绝密", "机密", "秘密"})) {
+        report.add(Severity::Error, "密级", "密级只能是「绝密」「机密」「秘密」之一，用 3 号黑体",
+                   std::string(kBasisSecrecy));
     }
-
-    check_doc_number(document, report);
-
-    if (header.copy_number.has_value()) {
-        const auto copy = trim(*header.copy_number);
-        if (!(is_digits(copy) && copy.size() == 6)) {
-            report.add(Severity::Warning, "份号", "份号一般用 6 位阿拉伯数字，顶格编排在版心左上角第一行",
-                       "GB/T 9704-2012 7.2.1");
-        }
-        if (!header.secrecy.has_value()) {
-            report.add(Severity::Info, "份号", "份号主要用于涉密公文，未标密级时通常不编份号",
-                       "GB/T 9704-2012 7.2.1");
-        }
-    }
-
-    if (header.secrecy.has_value()) {
-        const auto secrecy = trim(*header.secrecy);
-        if (!is_one_of(secrecy, {"绝密", "机密", "秘密"})) {
-            report.add(Severity::Error, "密级", "密级只能是「绝密」「机密」「秘密」之一，用 3 号黑体",
-                       std::string(kBasisSecrecy));
-        }
-        if (!header.secrecy_period.has_value() || trim(*header.secrecy_period).empty()) {
-            report.add(Severity::Info, "保密期限",
-                       "未标保密期限；涉密公文一般标注，如「秘密★1年」", std::string(kBasisSecrecy));
-        }
-    }
-
-    if (header.urgency.has_value()) {
-        const auto urgency = trim(*header.urgency);
-        if (!is_one_of(urgency, {"特提", "特急", "加急", "平急"})) {
-            report.add(Severity::Error, "紧急程度", "紧急程度只能标「特急」或「加急」（电报加「特提」「平急」）",
-                       "GB/T 9704-2012 7.2.3");
-        }
-    }
-
-    const bool up = (document.flow() & kFlowUp) != 0;
-    const auto signer = header.signer.has_value() ? trim(*header.signer) : string_view{};
-    if (up && signer.empty()) {
-        report.add(Severity::Error, "签发人", "上行文必须标注签发人：在发文字号右侧空一字标「签发人：姓名」",
-                   std::string(kBasisSigner));
-    }
-    if (!up && !signer.empty() && document.kind != DocumentKind::Mingling) {
-        report.add(Severity::Info, "签发人", "下行文一般不标注签发人", std::string(kBasisSigner));
+    if (!header.secrecy_period.has_value() || trim(*header.secrecy_period).empty()) {
+        report.add(Severity::Info, "保密期限", "未标保密期限；涉密公文一般标注，如「秘密★1年」",
+                   std::string(kBasisSecrecy));
     }
 }
 
-void check_body(const GongwenDocument& document, const FormatSpec& spec, ValidationReport& report) {
-    const auto& body = document.body;
+void check_copy_number(const GongwenDocument& document, ValidationReport& report) {
+    const auto& header = document.header;
+    if (!header.copy_number.has_value()) return;
 
-    // 标题
-    const auto title = trim(body.title);
-    if (title.empty()) {
-        report.add(Severity::Error, "标题", "缺少标题：一般写「发文机关＋关于××的＋文种」",
+    const auto copy = trim(*header.copy_number);
+    if (!(is_digits(copy) && copy.size() == 6)) {
+        report.add(Severity::Warning, "份号", "份号一般用 6 位阿拉伯数字，顶格编排在版心左上角第一行",
+                   "GB/T 9704-2012 7.2.1");
+    }
+    if (!header.secrecy.has_value()) {
+        report.add(Severity::Info, "份号", "份号主要用于涉密公文，未标密级时通常不编份号",
+                   "GB/T 9704-2012 7.2.1");
+    }
+}
+
+void check_urgency(const GongwenDocument& document, ValidationReport& report) {
+    const auto& header = document.header;
+    if (!header.urgency.has_value() || trim(*header.urgency).empty()) return;
+
+    if (!is_one_of(trim(*header.urgency), {"特提", "特急", "加急", "平急"})) {
+        report.add(Severity::Error, "紧急程度", "紧急程度只能标「特急」或「加急」（电报加「特提」「平急」）",
+                   "GB/T 9704-2012 7.2.3");
+    }
+}
+
+// 标题：结尾要带文种（文种名或其别名），不用标点，一般不超过 3 行。
+void check_title(const GongwenDocument& document, const FormatSpec& spec,
+                 const plugin::IDocumentPlugin& document_plugin, ValidationReport& report) {
+    const auto title = trim(document.body.title);
+    if (title.empty()) return;
+
+    if (contains_any(title, {"。", "；", "！", "？"})) {
+        report.add(Severity::Warning, "标题", "标题一般不用标点符号（法规、规章名称加书名号除外）",
                    std::string(kBasisTitle));
-    } else {
-        if (contains_any(title, {"。", "；", "！", "？"})) {
-            report.add(Severity::Warning, "标题", "标题一般不用标点符号（法规、规章名称加书名号除外）",
-                       std::string(kBasisTitle));
-        }
-        const auto limit = static_cast<std::size_t>(spec.type.chars_per_line) * 3;
-        if (utf8_length(title) > limit) {
-            report.add(Severity::Warning, "标题",
-                       "标题超过 3 行（每行 " + std::to_string(spec.type.chars_per_line) +
-                           " 字），建议压缩到 " + std::to_string(limit) + " 字以内",
-                       std::string(kBasisTitle));
-        }
-        if (utf8_length(title) >= 4 && !title_matches_kind(document.kind, title)) {
-            report.add(Severity::Warning, "标题",
-                       "标题结尾应与文种一致，当前文种是「" + std::string(kind_info(document.kind).name) +
-                           "」",
-                       std::string(kBasisTitle));
-        }
+    }
+    const auto limit = static_cast<std::size_t>(spec.type.chars_per_line) * 3;
+    if (utf8_length(title) > limit) {
+        report.add(Severity::Warning, "标题",
+                   "标题超过 3 行（每行 " + std::to_string(spec.type.chars_per_line) + " 字），建议压缩到 " +
+                       std::to_string(limit) + " 字以内",
+                   std::string(kBasisTitle));
     }
 
-    // 主送机关
-    const auto recipient = trim(body.recipient);
-    const bool up = (document.flow() & kFlowUp) != 0;
-    if (recipient.empty()) {
-        if (up) {
-            report.add(Severity::Error, "主送机关", "上行文必须标注主送机关",
-                       "GB/T 9704-2012 7.3.1");
-        } else if (needs_recipient(document.kind)) {
-            report.add(Severity::Warning, "主送机关", "未标主送机关，请确认受文单位",
-                       "GB/T 9704-2012 7.3.1");
-        }
+    if (utf8_length(title) < 4) return;
+    const auto& manifest = document_plugin.manifest();
+    bool matches = title.ends_with(manifest.name);
+    for (const auto alias : manifest.aliases) {
+        matches = matches || title.ends_with(alias);
     }
-    if (document.kind == DocumentKind::Qingshi && contains_any(recipient, {"、", "，", ","})) {
-        report.add(Severity::Error, "主送机关", "请示应当一文一事、只主送一个机关，不要多头主送",
-                   "《党政机关公文处理工作条例》第十五条");
+    if (!matches) {
+        report.add(Severity::Warning, "标题",
+                   "标题结尾应与文种一致，当前文种是「" + std::string(manifest.name) + "」",
+                   std::string(kBasisTitle));
     }
+}
 
-    // 正文
-    const auto text = trim(body.text);
-    if (text.empty()) {
-        report.add(Severity::Error, "正文", "缺少正文", std::string(kBasisBody));
+void check_dates(const GongwenDocument& document, ValidationReport& report) {
+    if (document.body.issued_date.has_value() && !document.body.issued_date->valid()) {
+        report.add(Severity::Error, "成文日期",
+                   "成文日期无效；年月日用阿拉伯数字，不补零，如 2026年11月6日", std::string(kBasisDate));
     }
-    if (document.kind == DocumentKind::Baogao &&
-        contains_any(text, {"请批复", "请批示", "请批准", "请予审批", "妥否，请"})) {
-        report.add(Severity::Error, "正文", "报告不得夹带请示事项，需要上级答复的应改用「请示」",
-                   "《党政机关公文处理工作条例》第十五条");
+    if (document.footer.printing_date.has_value() && !document.footer.printing_date->valid()) {
+        report.add(Severity::Error, "印发日期", "印发日期无效", "GB/T 9704-2012 7.4.2");
     }
+}
 
-    // 附件说明
-    for (const auto& attachment : body.attachments) {
+void check_attachments(const GongwenDocument& document, ValidationReport& report) {
+    for (const auto& attachment : document.body.attachments) {
         if (trim(attachment.name).empty()) {
             report.add(Severity::Error, "附件说明", "附件名称不能为空", "GB/T 9704-2012 7.3.4");
         }
     }
-    if (!body.attachments.empty() && !text.empty() && text.find("附件") == string_view::npos) {
+    const auto text = trim(document.body.text);
+    if (!document.body.attachments.empty() && !text.empty() &&
+        text.find("附件") == string_view::npos) {
         report.add(Severity::Info, "附件说明", "正文未提及附件，请确认附件说明与正文对应",
                    "GB/T 9704-2012 7.3.4");
     }
+}
 
-    // 发文机关署名与成文日期
-    if (trim(body.issuer).empty()) {
-        report.add(Severity::Warning, "发文机关署名", "缺少发文机关署名", "GB/T 9704-2012 7.3.5");
-    }
-    if (!body.issued_date.has_value()) {
-        report.add(Severity::Error, "成文日期", "缺少成文日期", "GB/T 9704-2012 7.3.5");
-    } else if (!body.issued_date->valid()) {
-        report.add(Severity::Error, "成文日期",
-                   "成文日期无效；年月日用阿拉伯数字，不补零，如 2026年11月6日", "GB/T 9704-2012 7.3.5");
-    }
-
-    if (body.note.has_value()) {
-        const auto note = trim(*body.note);
-        if (!note.empty() && !note.starts_with("（") && !note.starts_with("(")) {
-            report.add(Severity::Warning, "附注", "附注用圆括号括入，如「（此件公开发布）」",
-                       "GB/T 9704-2012 7.3.6");
-        }
-    }
-
-    // 印章
-    const auto& info = kind_info(document.kind);
-    if (!info.sealable && document.sealed) {
-        report.add(Severity::Warning, "印章", "会议纪要一般不加盖印章", "GB/T 9704-2012 7.3.5");
-    }
-    if (info.sealable && !document.sealed) {
-        report.add(Severity::Info, "印章", "未加盖印章，请确认是否用于不盖章的场合",
-                   "GB/T 9704-2012 7.3.5");
+void check_note(const GongwenDocument& document, ValidationReport& report) {
+    if (!document.body.note.has_value()) return;
+    const auto note = trim(*document.body.note);
+    if (!note.empty() && !note.starts_with("（") && !note.starts_with("(")) {
+        report.add(Severity::Warning, "附注", "附注用圆括号括入，如「（此件公开发布）」",
+                   "GB/T 9704-2012 7.3.6");
     }
 }
 
 void check_footer(const GongwenDocument& document, ValidationReport& report) {
-    const auto& footer = document.footer;
-    for (const auto& cc : footer.cc) {
+    for (const auto& cc : document.footer.cc) {
         if (trim(cc).empty()) {
             report.add(Severity::Error, "抄送机关", "抄送机关名称不能为空", "GB/T 9704-2012 7.4.1");
         }
     }
-    if (!footer.cc.empty() && trim(footer.printing_office).empty()) {
-        report.add(Severity::Warning, "版记", "有抄送机关时应标注印发机关和印发日期",
-                   "GB/T 9704-2012 7.4.2");
-    }
-    if (trim(footer.printing_office).empty()) {
-        report.add(Severity::Info, "版记", "未标注印发机关，末页版记可能不完整",
-                   "GB/T 9704-2012 7.4.2");
-    }
-    if (footer.printing_date.has_value() && !footer.printing_date->valid()) {
-        report.add(Severity::Error, "印发日期", "印发日期无效", "GB/T 9704-2012 7.4.2");
+}
+
+// 插件声明的方向如果被显式指定覆盖了，先在这儿挡一下。
+void check_flow_override(const GongwenDocument& document, const plugin::IDocumentPlugin& document_plugin,
+                         ValidationReport& report) {
+    if (!document.flow_override.has_value()) return;
+    const auto& manifest = document_plugin.manifest();
+    const auto flow = document.flow();
+    if ((manifest.dirs & flow) == 0) {
+        report.add(Severity::Error, "行文方向",
+                   "「" + std::string(manifest.name) + "」不能用于" + std::string(flow_dir_label(flow)) +
+                       "行文；该文种可用方向是「" + std::string(flow_dir_label(manifest.dirs)) + "」",
+                   "《党政机关公文处理工作条例》第八条");
     }
 }
 
@@ -353,20 +276,47 @@ void check_footer(const GongwenDocument& document, ValidationReport& report) {
 ValidationReport validate(const GongwenDocument& document, const FormatSpec& spec) {
     ValidationReport report;
 
-    const auto& info = kind_info(document.kind);
-    int flow_bits = 0;
-    if ((info.dirs & kFlowUp) != 0) ++flow_bits;
-    if ((info.dirs & kFlowDown) != 0) ++flow_bits;
-    if ((info.dirs & kFlowParallel) != 0) ++flow_bits;
-
-    if (flow_bits > 1 && !document.flow_override.has_value()) {
-        report.add(Severity::Info, "文种",
-                   "「" + std::string(info.name) + "」可上行、下行、平行，建议在草稿里写明行文方向");
+    const auto* document_plugin = plugin::plugin_for(document);
+    if (document_plugin == nullptr) {
+        report.add(Severity::Error, "文种",
+                   document.kind_id.empty()
+                       ? std::string("没有指定文种：草稿里缺「文种」一行，或者对应的文种插件没装")
+                       : "未知文种「" + document.kind_id + "」：对应的文种插件没装",
+                   "");
+        return report;
     }
 
-    check_header(document, report);
-    check_body(document, spec, report);
+    // 一、插件声明的要素要求：必须有 / 最好有 / 不该有。
+    for (const auto& rule : document_plugin->elements()) {
+        const bool present = plugin::element_present(document, rule.field);
+        const auto label = std::string(plugin::field_label(rule.field));
+        switch (rule.requirement) {
+            case plugin::Requirement::Required:
+                if (!present) report.add(Severity::Error, label, std::string(rule.note), "");
+                break;
+            case plugin::Requirement::Recommended:
+                if (!present) report.add(Severity::Warning, label, std::string(rule.note), "");
+                break;
+            case plugin::Requirement::Forbidden:
+                if (present) report.add(Severity::Warning, label, std::string(rule.note), "");
+                break;
+        }
+    }
+
+    // 二、通用格式检查：只在要素写了的时候查格式。
+    check_flow_override(document, *document_plugin, report);
+    check_doc_number(document, report);
+    check_secrecy(document, report);
+    check_copy_number(document, report);
+    check_urgency(document, report);
+    check_title(document, spec, *document_plugin, report);
+    check_dates(document, report);
+    check_attachments(document, report);
+    check_note(document, report);
     check_footer(document, report);
+
+    // 三、插件自己的规则。
+    document_plugin->check(document, spec, report);
 
     return report;
 }

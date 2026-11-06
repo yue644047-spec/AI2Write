@@ -7,8 +7,8 @@
 #include <utility>
 #include <vector>
 
-#include "aiw/core/document_kind.h"
 #include "aiw/core/text.h"
+#include "aiw/plugin/document_plugin.h"
 
 namespace aiw {
 namespace {
@@ -171,13 +171,13 @@ ParseResult parse_draft_text(std::string_view text) {
         }
 
         if (canonical == "kind") {
-            const auto kind = parse_kind(value);
-            if (!kind.has_value()) {
-                result.problems.add(Severity::Error, "文种", "不认识的文种：" + std::string(value));
+            // 认识的文种换成插件 id；不认识的原文照收，由 validate 报"未知文种"。
+            if (const auto* found = plugin::Registry::instance().find(value)) {
+                document.kind_id = std::string(found->manifest().id);
             } else {
-                document.kind = *kind;
-                saw_kind = true;
+                document.kind_id = std::string(value);
             }
+            saw_kind = !value.empty();
         } else if (canonical == "flow") {
             if (value.empty()) {
                 document.flow_override.reset();
@@ -226,8 +226,7 @@ ParseResult parse_draft_text(std::string_view text) {
             } else if (value == "否" || value == "false" || value == "0" || value == "no") {
                 document.sealed = false;
             } else if (!value.empty()) {
-                result.problems.add(Severity::Warning, "是否盖章",
-                                    "只认「是」或「否」，已按「是」处理");
+                result.problems.add(Severity::Warning, "是否盖章", "只认「是」或「否」，已按「是」处理");
             }
         } else if (canonical == "cc") {
             for (const auto& item : split_list(value)) document.footer.cc.push_back(item);
@@ -239,8 +238,7 @@ ParseResult parse_draft_text(std::string_view text) {
             } else if (auto date = CivilDate::parse(value); date.has_value()) {
                 document.footer.printing_date = *date;
             } else {
-                result.problems.add(Severity::Error, "印发日期",
-                                    "日期看不懂：" + std::string(value));
+                result.problems.add(Severity::Error, "印发日期", "日期看不懂：" + std::string(value));
             }
         } else if (canonical == "source") {
             document.source = std::string(value);
@@ -264,7 +262,7 @@ std::string write_draft_text(const GongwenDocument& document) {
     };
 
     out << "# 公文草稿（.gwd）\n";
-    put("文种", kind_info(document.kind).name);
+    put("文种", plugin::plugin_name(document));
     put("行文方向", document.flow_override.has_value() ? flow_dir_label(document.flow()) : string_view{});
     put("份号", document.header.copy_number.value_or(std::string{}));
     put("密级", document.header.secrecy.value_or(std::string{}));
@@ -297,22 +295,22 @@ std::string write_draft_text(const GongwenDocument& document) {
     return out.str();
 }
 
-std::string draft_scaffold(DocumentKind kind, CivilDate today) {
-    const auto& info = kind_info(kind);
-    const auto defaults = scaffold(kind);
+std::string draft_scaffold(const plugin::IDocumentPlugin& document_plugin, CivilDate today) {
+    const auto& manifest = document_plugin.manifest();
+    const auto defaults = plugin::make_scaffold(document_plugin);
+    const bool unambiguous = manifest.dirs == kFlowUp || manifest.dirs == kFlowDown ||
+                             manifest.dirs == kFlowParallel;
+
     std::ostringstream out;
     out << "# 公文草稿（.gwd）\n";
-    out << "# 文种：" << info.name << "\n";
-    out << "# 适用范围：" << info.usage << "\n";
+    out << "# 文种：" << manifest.name << "（插件 id：" << manifest.id << "）\n";
+    out << "# 适用范围：" << manifest.usage << "\n";
     out << "# 用法：一行一个「键: 值」，冒号半角全角都行；正文夹在 [正文] 与 [/正文] 之间；"
            "# 开头是注释。\n";
     out << "# 写完用 aiw check 这个文件 自检，用 aiw preview 看版面。\n";
     out << "\n";
-    out << "文种: " << info.name << "\n";
-    out << "行文方向: " << (info.dirs == kFlowUp || info.dirs == kFlowDown || info.dirs == kFlowParallel
-                                ? flow_dir_label(info.dirs)
-                                : std::string_view(""))
-        << "\n";
+    out << "文种: " << manifest.name << "\n";
+    out << "行文方向: " << (unambiguous ? flow_dir_label(manifest.dirs) : std::string_view{}) << "\n";
     out << "# 份号：涉密公文用 6 位数字，如 000001\n";
     out << "份号: \n";
     out << "# 密级：绝密 / 机密 / 秘密\n";
@@ -327,15 +325,7 @@ std::string draft_scaffold(DocumentKind kind, CivilDate today) {
     out << "# 签发人：上行文必填，写签发人姓名\n";
     out << "签发人: \n";
     out << "# 标题：发文机关 + 关于××的 + 文种\n";
-    out << "标题: ";
-    if (kind == DocumentKind::Mingling) {
-        out << "XX市人民政府令";
-    } else if (kind == DocumentKind::Jiyao) {
-        out << "XX市人民政府第 1 次常务会议纪要";
-    } else {
-        out << "关于××××的" << info.name;
-    }
-    out << "\n";
+    out << "标题: " << manifest.title_hint << "\n";
     out << "主送机关: \n";
     out << "# 附件：有几个写几行，不带「附件：」前缀\n";
     out << "附件: \n";
@@ -343,7 +333,7 @@ std::string draft_scaffold(DocumentKind kind, CivilDate today) {
     out << "成文日期: " << today.to_string() << "\n";
     out << "# 附注：用圆括号括入，如 （此件公开发布）\n";
     out << "附注: \n";
-    out << "是否盖章: " << (info.sealable ? "是" : "否") << "\n";
+    out << "是否盖章: " << (manifest.sealable ? "是" : "否") << "\n";
     out << "# 抄送：多个用顿号隔开\n";
     out << "抄送: \n";
     out << "印发机关: " << defaults.footer.printing_office << "\n";

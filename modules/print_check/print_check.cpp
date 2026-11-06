@@ -2,9 +2,9 @@
 #include <string>
 #include <string_view>
 
-#include "aiw/core/document_kind.h"
 #include "aiw/core/text.h"
 #include "aiw/module/module.h"
+#include "aiw/plugin/document_plugin.h"
 #include "aiw/render/layout.h"
 
 namespace aiw {
@@ -80,6 +80,8 @@ public:
     std::string report(const GongwenDocument& document) const override {
         std::ostringstream out;
         const auto mark = [](bool done) { return done ? "[√] " : "[ ] "; };
+        const auto* document_plugin = plugin::plugin_for(document);
+        const bool sealable = document_plugin == nullptr || document_plugin->manifest().sealable;
         out << "付印前自查清单\n";
         out << "  " << mark(!document.body.title.empty()) << "标题已定稿，与文种一致\n";
         out << "  " << mark(!document.body.recipient.empty()) << "主送机关已确认\n";
@@ -88,8 +90,7 @@ public:
                              !document.body.attachments.front().name.empty())
             << "附件与正文引用一一对应\n";
         out << "  " << mark(document.body.issued_date.has_value()) << "成文日期已核对\n";
-        out << "  " << mark(document.sealed || !kind_info(document.kind).sealable)
-            << "用印方式已确认\n";
+        out << "  " << mark(document.sealed || !sealable) << "用印方式已确认\n";
         out << "  " << mark(!document.footer.printing_office.empty()) << "版记（印发机关、印发日期）已填\n";
         return out.str();
     }

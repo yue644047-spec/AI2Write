@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-#include "aiw/core/document_kind.h"
+#include "aiw/core/flow.h"
 
 namespace aiw {
 
@@ -56,8 +56,9 @@ struct Footer {
     std::optional<CivilDate> printing_date;  // 印发日期
 };
 
+// 一份公文。具体是哪种文种由 kind_id 指向已装的插件，核心不写死文种。
 struct GongwenDocument {
-    DocumentKind kind = DocumentKind::Tongzhi;
+    std::string kind_id;                        // 文种插件 id，如 "tongzhi"
     std::optional<std::uint8_t> flow_override;  // 多方向文种（意见）需指定
     Header header;
     Body body;
@@ -65,11 +66,8 @@ struct GongwenDocument {
     bool sealed = true;   // 是否加盖印章
     std::string source;   // 来源备注，不参与排版
 
-    // 实际行文方向：有覆盖用覆盖，否则取文种唯一方向；多方向文种默认下行。
+    // 实际行文方向：查插件清单，有覆盖按覆盖。
     [[nodiscard]] std::uint8_t flow() const noexcept;
 };
-
-// 按文种生成一份空白草稿，字段名和顺序与公文写作顺序一致。
-[[nodiscard]] GongwenDocument scaffold(DocumentKind kind);
 
 }  // namespace aiw

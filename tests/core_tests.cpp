@@ -4,12 +4,13 @@
 #include <string_view>
 
 #include "aiw/core/document.h"
-#include "aiw/core/document_kind.h"
 #include "aiw/core/draft_text.h"
+#include "aiw/core/flow.h"
 #include "aiw/core/format_spec.h"
 #include "aiw/core/text.h"
 #include "aiw/core/units.h"
 #include "aiw/core/validate.h"
+#include "aiw/plugin/document_plugin.h"
 #include "aiw/render/layout.h"
 #include "fixtures.h"
 #include "test_harness.h"
@@ -47,30 +48,56 @@ AIW_TEST(display_width_counts_cjk_as_two) {
     AIW_CHECK_EQ(pad_right("公文", 8), std::string("公文    "));
 }
 
-// ---------------------------------------------------------------- 文种表
+// ---------------------------------------------------------------- 文种插件
 
-AIW_TEST(kind_table_is_complete) {
-    const auto& kinds = all_kinds();
-    AIW_CHECK_EQ(kinds.size(), std::size_t{15});
-    for (const auto& info : kinds) {
-        AIW_CHECK(!info.name.empty());
-        AIW_CHECK(!info.usage.empty());
-        AIW_CHECK(info.dirs != 0);
+AIW_TEST(plugins_are_registered) {
+    const auto& plugins = plugin::Registry::instance().plugins();
+    AIW_CHECK_EQ(plugins.size(), std::size_t{15});
+    for (const auto& document_plugin : plugins) {
+        AIW_CHECK(!document_plugin->manifest().id.empty());
+        AIW_CHECK(!document_plugin->manifest().name.empty());
+        AIW_CHECK(!document_plugin->manifest().usage.empty());
+        AIW_CHECK(document_plugin->manifest().dirs != 0);
     }
-    AIW_CHECK(parse_kind("请示") == DocumentKind::Qingshi);
-    AIW_CHECK(parse_kind("命令") == DocumentKind::Mingling);
-    AIW_CHECK(parse_kind("会议纪要") == DocumentKind::Jiyao);
-    AIW_CHECK(!parse_kind("汇报").has_value());
 }
 
-AIW_TEST(kind_directions_and_flags) {
-    AIW_CHECK((kind_info(DocumentKind::Qingshi).dirs & kFlowUp) != 0);
-    AIW_CHECK((kind_info(DocumentKind::Pifu).dirs & kFlowDown) != 0);
-    AIW_CHECK((kind_info(DocumentKind::Han).dirs & kFlowParallel) != 0);
-    AIW_CHECK(!kind_info(DocumentKind::Jiyao).sealable);
-    AIW_CHECK(kind_info(DocumentKind::Qingshi).single_topic);
-    AIW_CHECK_EQ(kind_info(DocumentKind::Han).mark_suffix, std::string_view{});
-    AIW_CHECK_EQ(kind_info(DocumentKind::Tongzhi).mark_suffix, std::string_view("文件"));
+AIW_TEST(plugin_lookup_by_name_and_alias) {
+    const auto& registry = plugin::Registry::instance();
+    const auto* qingshi = registry.find("请示");
+    AIW_CHECK(qingshi != nullptr);
+    AIW_CHECK_EQ(qingshi->manifest().id, std::string_view("qingshi"));
+    AIW_CHECK(registry.find("qingshi") != nullptr);       // id 也能查
+    AIW_CHECK(registry.find("会议纪要") != nullptr);       // 别名
+    AIW_CHECK(registry.find("命令") != nullptr);           // 别名
+    AIW_CHECK(registry.find("汇报") == nullptr);           // 没有这个文种
+    const auto* han = registry.find_by_id("han");
+    AIW_CHECK(han != nullptr);
+    AIW_CHECK_EQ(han->manifest().mark_suffix, std::string_view{});  // 函不用"文件"
+}
+
+AIW_TEST(plugin_traits) {
+    const auto& registry = plugin::Registry::instance();
+    const auto* qingshi = registry.find_by_id("qingshi");
+    const auto* pifu = registry.find_by_id("pifu");
+    const auto* han = registry.find_by_id("han");
+    const auto* jiyao = registry.find_by_id("jiyao");
+    AIW_CHECK(qingshi != nullptr && pifu != nullptr && han != nullptr && jiyao != nullptr);
+
+    AIW_CHECK((qingshi->manifest().dirs & kFlowUp) != 0);
+    AIW_CHECK((pifu->manifest().dirs & kFlowDown) != 0);
+    AIW_CHECK((han->manifest().dirs & kFlowParallel) != 0);
+    AIW_CHECK(!jiyao->manifest().sealable);
+    AIW_CHECK(qingshi->manifest().single_topic);
+}
+
+AIW_TEST(plugin_names_are_unique) {
+    const auto& plugins = plugin::Registry::instance().plugins();
+    for (std::size_t i = 0; i < plugins.size(); ++i) {
+        for (std::size_t j = i + 1; j < plugins.size(); ++j) {
+            AIW_CHECK(plugins[i]->manifest().id != plugins[j]->manifest().id);
+            AIW_CHECK(plugins[i]->manifest().name != plugins[j]->manifest().name);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 日期
@@ -129,7 +156,7 @@ AIW_TEST(doc_number_rules) {
 
 AIW_TEST(upward_document_needs_signer) {
     auto document = make_valid_notice();
-    document.kind = DocumentKind::Baogao;
+    document.kind_id = "baogao";
     document.body.title = "关于冬季安全生产工作情况的报告";
     AIW_CHECK(has_issue(validate(document), Severity::Error, "签发人"));
 
@@ -139,7 +166,7 @@ AIW_TEST(upward_document_needs_signer) {
 
 AIW_TEST(qingshi_has_single_recipient) {
     auto document = make_valid_notice();
-    document.kind = DocumentKind::Qingshi;
+    document.kind_id = "qingshi";
     document.body.title = "关于申请冬季安全生产专项经费的请示";
     document.body.recipient = "市财政局、市发改委：";
     document.header.signer = "张三";
@@ -148,7 +175,7 @@ AIW_TEST(qingshi_has_single_recipient) {
 
 AIW_TEST(report_must_not_carry_requests) {
     auto document = make_valid_notice();
-    document.kind = DocumentKind::Baogao;
+    document.kind_id = "baogao";
     document.body.title = "关于冬季安全生产工作情况的报告";
     document.header.signer = "张三";
     document.body.text = "现将有关情况报告如下。妥否，请批示。";
@@ -177,11 +204,32 @@ AIW_TEST(title_must_match_kind) {
     AIW_CHECK(has_issue(validate(document), Severity::Warning, "标题"));
 }
 
-AIW_TEST(jiyao_is_not_sealed) {
+AIW_TEST(jiyao_forbids_seal_and_recipient) {
     auto document = make_valid_notice();
-    document.kind = DocumentKind::Jiyao;
+    document.kind_id = "jiyao";
     document.body.title = "XX市人民政府第 1 次常务会议纪要";
-    AIW_CHECK(has_issue(validate(document), Severity::Warning, "印章"));
+    const auto report = validate(document);
+    AIW_CHECK(has_issue(report, Severity::Warning, "印章"));
+    AIW_CHECK(has_issue(report, Severity::Warning, "主送机关"));
+}
+
+AIW_TEST(gonggao_forbids_recipient) {
+    auto document = make_valid_notice();
+    document.kind_id = "gonggao";
+    document.body.title = "关于××的公告";
+    AIW_CHECK(has_issue(validate(document), Severity::Warning, "主送机关"));
+}
+
+AIW_TEST(flow_override_must_fit_kind) {
+    auto document = make_valid_notice();
+    document.flow_override = static_cast<std::uint8_t>(kFlowUp);  // 通知不能上行
+    AIW_CHECK(has_issue(validate(document), Severity::Error, "行文方向"));
+}
+
+AIW_TEST(unknown_kind_is_reported) {
+    auto document = make_valid_notice();
+    document.kind_id = "hanshu";
+    AIW_CHECK(has_issue(validate(document), Severity::Error, "文种"));
 }
 
 // ---------------------------------------------------------------- 草稿格式
@@ -200,6 +248,7 @@ AIW_TEST(draft_text_round_trip) {
     AIW_CHECK(parsed.ok());
 
     const auto& back = parsed.document;
+    AIW_CHECK_EQ(back.kind_id, std::string("tongzhi"));
     AIW_CHECK_EQ(back.header.copy_number.value_or(""), std::string("000001"));
     AIW_CHECK_EQ(back.header.secrecy.value_or(""), std::string("秘密"));
     AIW_CHECK_EQ(back.header.secrecy_period.value_or(""), std::string("1年"));
@@ -218,22 +267,35 @@ AIW_TEST(draft_text_reports_bad_input) {
     const auto missing_kind = parse_draft_text("标题: 关于××的通知\n");
     AIW_CHECK(has_issue(missing_kind.problems, Severity::Error, "文种"));
 
-    const auto bad_kind = parse_draft_text("文种: 汇报\n");
-    AIW_CHECK(has_issue(bad_kind.problems, Severity::Error, "文种"));
+    // 文种写错不算解析失败：原文照收，validate 时由插件注册表判定。
+    const auto unknown_kind = parse_draft_text("文种: 汇报\n标题: 关于××的汇报\n");
+    AIW_CHECK(unknown_kind.ok());
+    AIW_CHECK_EQ(unknown_kind.document.kind_id, std::string("汇报"));
+    AIW_CHECK(has_issue(validate(unknown_kind.document), Severity::Error, "文种"));
 
     const auto unclosed = parse_draft_text("文种: 通知\n[正文]\n你好\n");
     AIW_CHECK(has_issue(unclosed.problems, Severity::Error, "正文"));
 }
 
-AIW_TEST(scaffold_is_parseable) {
-    const auto text = draft_scaffold(DocumentKind::Tongzhi, CivilDate{2026, 11, 6});
+AIW_TEST(scaffold_comes_from_plugin) {
+    const auto* tongzhi = plugin::Registry::instance().find("通知");
+    AIW_CHECK(tongzhi != nullptr);
+    const auto text = draft_scaffold(*tongzhi, CivilDate{2026, 11, 6});
     AIW_CHECK(text.find("文种: 通知") != std::string::npos);
+    AIW_CHECK(text.find("关于××的通知") != std::string::npos);
     AIW_CHECK(text.find("[正文]") != std::string::npos);
 
     const auto parsed = parse_draft_text(text);
     AIW_CHECK(parsed.ok());
-    AIW_CHECK(parsed.document.kind == DocumentKind::Tongzhi);
+    AIW_CHECK_EQ(parsed.document.kind_id, std::string("tongzhi"));
     AIW_CHECK(parsed.document.body.issued_date.has_value());
+
+    // 纪要插件：后缀和印章跟通知不一样
+    const auto* jiyao = plugin::Registry::instance().find("纪要");
+    AIW_CHECK(jiyao != nullptr);
+    const auto minutes = draft_scaffold(*jiyao, CivilDate{2026, 11, 6});
+    AIW_CHECK(minutes.find("是否盖章: 否") != std::string::npos);
+    AIW_CHECK(minutes.find("会议纪要") != std::string::npos);
 }
 
 // ---------------------------------------------------------------- 折行与分页

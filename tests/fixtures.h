@@ -5,7 +5,6 @@
 #include <string_view>
 
 #include "aiw/core/document.h"
-#include "aiw/core/document_kind.h"
 #include "aiw/core/validate.h"
 
 namespace aiw::test {
@@ -13,7 +12,7 @@ namespace aiw::test {
 // 一份各要素齐全的通知，测试里拿它当基准，再按需改坏某一项。
 inline GongwenDocument make_valid_notice() {
     GongwenDocument document;
-    document.kind = DocumentKind::Tongzhi;
+    document.kind_id = "tongzhi";
     document.header.issuer_mark = "XX市人民政府文件";
     document.header.doc_number = "XX府发〔2026〕1号";
     document.body.title = "关于做好冬季安全生产工作的通知";

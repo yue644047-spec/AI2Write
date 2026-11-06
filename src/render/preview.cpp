@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "aiw/core/document_kind.h"
 #include "aiw/core/text.h"
+#include "aiw/plugin/document_plugin.h"
 #include "aiw/render/layout.h"
 
 namespace aiw {
@@ -56,13 +56,12 @@ std::string first_line_preview(const std::string& text, std::size_t limit) {
 
 std::string render_element_list(const GongwenDocument& document) {
     std::ostringstream out;
-    const auto& info = kind_info(document.kind);
     const auto row = [&out](string_view label, const std::string& value) {
         out << pad_right(label, 12) << "  " << value << '\n';
     };
 
-    out << pad_right("文种", 12) << "  " << info.name << "（" << flow_dir_label(document.flow())
-        << "行文）\n";
+    out << pad_right("文种", 12) << "  " << plugin::plugin_name(document) << "（"
+        << flow_dir_label(document.flow()) << "行文）\n";
 
     out << "\n【版头】\n";
     row("份号", optional_text(document.header.copy_number));

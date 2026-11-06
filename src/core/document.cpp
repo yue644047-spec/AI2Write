@@ -4,6 +4,8 @@
 #include <array>
 #include <cctype>
 
+#include "aiw/plugin/document_plugin.h"
+
 namespace aiw {
 namespace {
 
@@ -83,25 +85,7 @@ std::optional<CivilDate> CivilDate::parse(std::string_view text) {
 }
 
 std::uint8_t GongwenDocument::flow() const noexcept {
-    if (flow_override.has_value() && *flow_override != 0) {
-        return static_cast<std::uint8_t>(*flow_override & 0x07u);
-    }
-    const auto dirs = kind_info(kind).dirs;
-    const bool unambiguous = dirs == kFlowUp || dirs == kFlowDown || dirs == kFlowParallel;
-    return unambiguous ? dirs : static_cast<std::uint8_t>(kFlowDown);
-}
-
-GongwenDocument scaffold(DocumentKind kind) {
-    GongwenDocument document;
-    document.kind = kind;
-    const auto& info = kind_info(kind);
-
-    document.header.issuer_mark = "XX市人民政府" + std::string(info.mark_suffix);
-    document.body.issuer = "XX市人民政府";
-    document.footer.printing_office = "XX市人民政府办公室";
-    document.sealed = info.sealable;
-
-    return document;
+    return plugin::resolved_flow(*this);
 }
 
 }  // namespace aiw

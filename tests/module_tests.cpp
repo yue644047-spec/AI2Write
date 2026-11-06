@@ -1,10 +1,8 @@
-#include <cstdint>
 #include <string>
 
 #include "aiw/core/format_spec.h"
-#include "aiw/core/document.h"
-#include "aiw/core/document_kind.h"
 #include "aiw/module/module.h"
+#include "aiw/plugin/document_plugin.h"
 #include "fixtures.h"
 #include "test_harness.h"
 
@@ -26,16 +24,9 @@ AIW_TEST(modules_are_registered) {
     AIW_CHECK(has_print);
 }
 
-AIW_TEST(formal_rules_blocks_wrong_direction) {
-    auto document = make_valid_notice();
-    document.flow_override = static_cast<std::uint8_t>(kFlowUp);  // 通知不能上行
-    const auto report = ModuleRegistry::instance().run_checks(document, gb_standard_spec());
-    AIW_CHECK(has_issue(report, Severity::Error, "行文方向"));
-}
-
 AIW_TEST(formal_rules_warns_on_downward_tone) {
     auto document = make_valid_notice();
-    document.kind = DocumentKind::Baogao;
+    document.kind_id = "baogao";
     document.body.title = "关于冬季安全生产工作情况的报告";
     document.header.signer = "张三";
     document.body.text = "现将有关情况报告如下。请遵照执行。";

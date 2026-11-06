@@ -10,12 +10,12 @@
 #include <vector>
 
 #include "aiw/core/document.h"
-#include "aiw/core/document_kind.h"
 #include "aiw/core/draft_text.h"
 #include "aiw/core/format_spec.h"
 #include "aiw/core/text.h"
 #include "aiw/core/validate.h"
 #include "aiw/module/module.h"
+#include "aiw/plugin/document_plugin.h"
 #include "aiw/render/preview.h"
 
 #ifdef _WIN32
@@ -27,7 +27,7 @@ namespace {
 using namespace aiw;
 using std::string_view;
 
-constexpr string_view kVersion = "0.1.0";
+constexpr string_view kVersion = "0.2.0";
 
 void enable_utf8_console() {
 #ifdef _WIN32
@@ -47,6 +47,20 @@ std::string to_utf8(const wchar_t* text) {
     WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), size, nullptr, nullptr);
     return out;
 }
+
+// 文件名同理：先转 UTF-16，再交给文件系统。
+std::filesystem::path to_path(string_view utf8) {
+    const int size = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                                         nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), size);
+    return std::filesystem::path(wide);
+}
+#else
+std::filesystem::path to_path(string_view utf8) {
+    return std::filesystem::path(std::string(utf8));
+}
 #endif
 
 CivilDate today() {
@@ -59,23 +73,6 @@ CivilDate today() {
 #endif
     return CivilDate{local.tm_year + 1900, local.tm_mon + 1, local.tm_mday};
 }
-
-#ifdef _WIN32
-// Windows 的文件名 API 要 UTF-16；直接把 UTF-8 的窄字符串丢给 ifstream，
-// 会被当成系统代码页（GBK）解释，中文路径一律打不开。
-std::filesystem::path to_path(std::string_view utf8) {
-    const int size = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
-                                         nullptr, 0);
-    if (size <= 0) return {};
-    std::wstring wide(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), size);
-    return std::filesystem::path(wide);
-}
-#else
-std::filesystem::path to_path(std::string_view utf8) {
-    return std::filesystem::path(std::string(utf8));
-}
-#endif
 
 bool read_text_file(const std::string& path, std::string& out) {
     std::ifstream file(to_path(path), std::ios::binary);
@@ -109,12 +106,13 @@ int usage() {
     std::cout << "AI2Write · 公文系统模块开发骨架  v" << kVersion << "\n"
               << "\n"
               << "用法：\n"
-              << "  aiw kinds                    列出 15 种法定公文、行文方向和版头样式\n"
-              << "  aiw new <文种> [-o 文件]      生成一份草稿骨架（.gwd）\n"
-              << "  aiw check <文件>              按国标和已装模块自检\n"
+              << "  aiw plugins                  列出已装的文种插件和它们的要素要求\n"
+              << "  aiw kinds                    文种一览表：行文方向、版头、印章、适用范围\n"
+              << "  aiw new <文种> [-o 文件]      按文种插件生成草稿骨架（.gwd）\n"
+              << "  aiw check <文件>              按国标、文种插件和已装模块自检\n"
               << "  aiw checklist <文件>          打印付印前自查清单\n"
               << "  aiw preview <文件>            看要素清单和折行分页效果\n"
-              << "  aiw modules                  列出已装模块\n"
+              << "  aiw modules                  列出已装的业务模块\n"
               << "  aiw help                     看这段说明\n"
               << "  aiw version                  版本号\n"
               << "\n"
@@ -135,13 +133,45 @@ int command_kinds() {
     column("版头后缀", 14);
     column("印章", 8);
     std::cout << "适用范围\n";
-    for (const auto& info : all_kinds()) {
-        column(info.name, 12);
-        column(flow_dir_label(info.dirs), 16);
-        column(info.mark_suffix.empty() ? "（无）" : info.mark_suffix, 14);
-        column(info.sealable ? "加盖" : "不加盖", 8);
-        std::cout << info.usage << '\n';
+    for (const auto& document_plugin : plugin::Registry::instance().plugins()) {
+        const auto& manifest = document_plugin->manifest();
+        column(manifest.name, 12);
+        column(flow_dir_label(manifest.dirs), 16);
+        column(manifest.mark_suffix.empty() ? "（无）" : manifest.mark_suffix, 14);
+        column(manifest.sealable ? "加盖" : "不加盖", 8);
+        std::cout << manifest.usage << '\n';
     }
+    return 0;
+}
+
+int command_plugins() {
+    const auto& plugins = plugin::Registry::instance().plugins();
+    for (const auto& document_plugin : plugins) {
+        const auto& manifest = document_plugin->manifest();
+        std::cout << "■ " << manifest.name << "（id：" << manifest.id << "）\n";
+        std::cout << "   行文：" << flow_dir_label(manifest.dirs)
+                  << "　版头：" << plugin::style_label(manifest.style) << "　后缀："
+                  << (manifest.mark_suffix.empty() ? std::string("（无）") : std::string(manifest.mark_suffix))
+                  << "　印章：" << (manifest.sealable ? "加盖" : "不加盖")
+                  << "　一文一事：" << (manifest.single_topic ? "是" : "否") << '\n';
+        if (!manifest.aliases.empty()) {
+            std::cout << "   别名：";
+            for (std::size_t i = 0; i < manifest.aliases.size(); ++i) {
+                if (i != 0) std::cout << "、";
+                std::cout << manifest.aliases[i];
+            }
+            std::cout << '\n';
+        }
+        std::cout << "   适用：" << manifest.usage << '\n';
+        for (const auto& rule : document_plugin->elements()) {
+            std::cout << "   - " << plugin::requirement_label(rule.requirement) << " "
+                      << plugin::field_label(rule.field);
+            if (!rule.note.empty()) std::cout << "：" << rule.note;
+            std::cout << '\n';
+        }
+        std::cout << '\n';
+    }
+    std::cout << "共 " << plugins.size() << " 个文种插件。\n";
     return 0;
 }
 
@@ -158,18 +188,18 @@ int command_modules() {
 }
 
 int command_new(const std::string& kind_name, const std::optional<std::string>& output) {
-    const auto kind = parse_kind(kind_name);
-    if (!kind.has_value()) {
-        std::cerr << "不认识的文种：" << kind_name << "（用 aiw kinds 看有哪些）\n";
+    const auto* document_plugin = plugin::Registry::instance().find(kind_name);
+    if (document_plugin == nullptr) {
+        std::cerr << "不认识的文种：" << kind_name << "（用 aiw plugins 看已装了哪些）\n";
         return 2;
     }
-    const auto text = draft_scaffold(*kind, today());
+    const auto text = draft_scaffold(*document_plugin, today());
     if (output.has_value()) {
         if (!write_text_file(*output, text)) {
             std::cerr << "写不了文件：" << *output << '\n';
             return 3;
         }
-        std::cout << "已生成草稿：" << *output << "（文种：" << kind_info(*kind).name << "）\n";
+        std::cout << "已生成草稿：" << *output << "（文种：" << document_plugin->manifest().name << "）\n";
         return 0;
     }
     std::cout << text;
@@ -194,8 +224,8 @@ int command_check(const std::string& path) {
     const auto& document = parsed.document;
     const auto report = ModuleRegistry::instance().run_checks(document, gb_standard_spec());
 
-    std::cout << "文种：" << kind_info(document.kind).name << "  行文：" << flow_dir_label(document.flow())
-              << "  标题：" << document.body.title << "\n\n";
+    std::cout << "文种：" << plugin::plugin_name(document) << "  行文："
+              << flow_dir_label(document.flow()) << "  标题：" << document.body.title << "\n\n";
 
     // 草稿格式的毛病先报，内容照样查，一次看完。
     if (!parsed.problems.issues.empty()) {
@@ -269,6 +299,7 @@ int run(const std::vector<std::string>& args) {
         return 0;
     }
     if (command == "kinds") return command_kinds();
+    if (command == "plugins") return command_plugins();
     if (command == "modules") return command_modules();
 
     if (command == "new") {
