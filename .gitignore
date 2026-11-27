@@ -9,3 +9,27 @@ out/
 *.ilk
 *.exe
 *.gwd.bak
+
+# === GitHub 同步安全忽略（自动补充）===
+.venv/
+**/.venv/
+venv/
+node_modules/
+**/node_modules/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+!.env.template
+secrets.env
+*.pem
+*.key
+*.jks
+*.keystore
+.workbuddy-ai/
+.workbuddy/
+Thumbs.db
+.DS_Store
